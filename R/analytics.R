@@ -2,7 +2,15 @@
 # analytics.R - runs every analysis and saves the results.
 # Run from the project root:  source("R/analytics.R")
 #
-# Tables  -> results/   Figures -> figures/   Test results -> printed below
+# Tables  -> results/   Figures -> figures/   Test results -> also printed
+#
+# RQ1  What do the networks look like, and who are the most important contributors?
+# RQ2  Are contributors whose PRs keep getting rejected connected differently?
+# RQ3  Do contributors who get feedback from more people get more PRs merged?
+# RQ4  Do unusual contributors show up in fewer layers than regular contributors?
+#
+# RQ2-4 use contributors with UNUSUAL_MIN_PRS+ finished PRs, because nobody
+# with fewer can be "unusual"; this compares like with like.
 # =============================================================================
 
 source("R/config.R")
@@ -10,41 +18,159 @@ source("R/network_analysis.R")
 
 dir.create("results", showWarnings = FALSE)
 dir.create("figures", showWarnings = FALSE)
+set.seed(421)   # network layouts are random; this keeps the pictures the same every run
+
+reviews <- load_csv("cleaned_reviews.csv")
 
 # Build the 3 layers for each repo (bots removed)
 nets <- build_all_multilayers(
   contributors = load_csv("contributors.csv"),
-  reviews      = load_csv("cleaned_reviews.csv"),
+  reviews      = reviews,
   comments     = load_csv("cleaned_comments.csv"),
   edits        = load_csv("cleaned_edits.csv"),
   drop_groups  = "bot"
 )
 
+# --- Test helpers ------------------------------------------------------------
+
+# Unusual vs regular contributors on one metric (RQ2, RQ4).
+#   prob_regular_higher: chance that a random regular contributor scores higher
+#     than a random unusual one (ties count half). 0.5 = no difference,
+#     1 or 0 = the metric alone separates the two groups perfectly (= AUC).
+#   p: Wilcoxon rank-sum test. p_adj: Benjamini-Hochberg, set by the caller.
+#   p_ctrl, ctrl_direction: unusual contributors open fewer PRs, so this asks
+#     "is the difference still there between people with the same number of
+#     PRs?" Logistic regression of is_unusual on log(number of PRs), with and
+#     without the metric (as a percentile rank, so a few maintainers with huge
+#     values don't dominate); p_ctrl is the likelihood-ratio test of adding it.
+#   ctrl_separation: TRUE if the metric perfectly splits off part of one group
+#     (e.g. no unusual contributor has any betweenness). The p-value is still
+#     valid; it just means the effect is too clean for a finite odds ratio.
+compare_unusual <- function(d, metric) {
+  ok  <- !is.na(d[[metric]])
+  d   <- d[ok, ]
+  x   <- d[[metric]]
+  reg <- x[!d$is_unusual]
+  unu <- x[d$is_unusual]
+  w   <- wilcox.test(reg, unu, exact = FALSE)
+
+  p_ctrl <- NA_real_; direction <- NA_character_; separated <- NA
+  if (length(unique(x)) > 1) {
+    d$pct <- rank(x) / length(x)
+    separated <- FALSE
+    fits <- withCallingHandlers(
+      list(glm(is_unusual ~ log(n_prs), family = binomial, data = d),
+           glm(is_unusual ~ log(n_prs) + pct, family = binomial, data = d)),
+      warning = function(wn) {
+        if (grepl("^glm.fit", conditionMessage(wn))) {
+          separated <<- TRUE
+          invokeRestart("muffleWarning")
+        }
+      })
+    p_ctrl    <- anova(fits[[1]], fits[[2]], test = "LRT")[["Pr(>Chi)"]][2]
+    direction <- if (coef(fits[[2]])[["pct"]] < 0) "lower in unusual" else "higher in unusual"
+  }
+
+  data.frame(metric,
+             median_unusual = median(unu), median_regular = median(reg),
+             mean_unusual = mean(unu), mean_regular = mean(reg),
+             prob_regular_higher = unname(w$statistic) / (length(reg) * length(unu)),
+             p = w$p.value,
+             p_ctrl = p_ctrl, ctrl_direction = direction, ctrl_separation = separated)
+}
+
+# Which ties a metric is built from. "received" metrics partly record how
+# maintainers responded (a PR closed without review gets no reviewer), so a
+# difference there is partly the rejection itself. "given" and co-editing
+# metrics come from what the contributor did.
+tie_kind <- function(metric) {
+  if (grepl("_in_degree$|^(review|discussion)_pagerank$", metric)) return("received")
+  if (grepl("_out_degree$", metric)) return("given")
+  if (grepl("^coedit_", metric)) return("shared files")
+  "both directions"
+}
+
+# Spearman correlation of x and y after removing the (rank) effect of z (RQ3)
+partial_spearman <- function(x, y, z) {
+  ok <- complete.cases(x, y, z)
+  rz <- rank(z[ok])
+  r  <- cor(resid(lm(rank(x[ok]) ~ rz)), resid(lm(rank(y[ok]) ~ rz)))
+  df <- sum(ok) - 3
+  c(rho = r, p = 2 * pt(-abs(r * sqrt(df / (1 - r^2))), df))
+}
+
+# Share of unusual and regular contributors with `present` TRUE, plus
+# Fisher's exact test (RQ4)
+presence_row <- function(d, layer, type, present) {
+  tab <- table(factor(present, c(FALSE, TRUE)), d$is_unusual)
+  data.frame(layer, type,
+             share_unusual = mean(present[d$is_unusual]),
+             share_regular = mean(present[!d$is_unusual]),
+             p = fisher.test(tab)$p.value)
+}
+
+# Print a table with decimals rounded to 3 significant digits (counts left as is)
+show <- function(df) {
+  df[] <- lapply(df, function(x) {
+    if (is.numeric(x) && any(x != round(x), na.rm = TRUE)) signif(x, 3) else x
+  })
+  print(df, row.names = FALSE)
+}
+
 for (repo in names(nets)) {
   ml   <- nets[[repo]]
   name <- sub(".*/", "", repo)            # "pandas" or "polars"
+  out  <- function(what) paste0("results/", name, "_", what, ".csv")
+  fig  <- function(what) paste0("figures/", name, "_", what, ".png")
   cat("\n\n==========", repo, "==========\n")
 
   # ---------------------------------------------------------------------------
   # RQ1: What do the networks look like, and who is most important?
   # ---------------------------------------------------------------------------
   summary <- layer_summary(ml)
-  print(summary)
-  write.csv(summary, paste0("results/", name, "_network_summary.csv"), row.names = FALSE)
+  cat("\nRQ1 - layer summary:\n")
+  show(as.data.frame(summary))
+  write.csv(summary, out("network_summary"), row.names = FALSE)
 
   m <- as.data.frame(node_metrics(ml))    # one row per contributor
-  write.csv(m, paste0("results/", name, "_node_metrics.csv"), row.names = FALSE)
+  # Distinct PRs each person reviewed (n_reviews_given counts every review
+  # round, so one PR reviewed three times counts three times there)
+  reviewed <- unique(reviews[reviews$repo == repo, c("reviewer", "pr_number")])
+  m$n_prs_reviewed <- as.numeric(table(reviewed$reviewer)[m$name])
+  m$n_prs_reviewed[is.na(m$n_prs_reviewed)] <- 0
+  write.csv(m, out("node_metrics"), row.names = FALSE)
 
-  cat("\nTop 10 reviewers/reviewees by review-layer degree:\n")
-  top <- head(m[order(-m$review_degree),
-                c("name", "review_degree", "review_out_degree", "review_betweenness", "review_pagerank")], 10)
-  print(top)
-  write.csv(top, paste0("results/", name, "_top10_review.csv"), row.names = FALSE)
+  top_reviewers <- head(m[order(-m$n_prs_reviewed),
+                          c("name", "n_prs_reviewed", "review_out_degree", "n_prs",
+                            "review_betweenness", "review_coreness", "n_active_layers")], 10)
+  cat("\nRQ1 - top 10 reviewers (distinct PRs reviewed; review_out_degree = people reviewed):\n")
+  show(top_reviewers)
+  write.csv(top_reviewers, out("top_reviewers"), row.names = FALSE)
+
+  # Top 10 by each centrality in each layer. In the directed layers out-degree
+  # ranks who gives feedback to the most people (usually maintainers), while
+  # PageRank flows to PR authors, so it ranks people whose PRs get attention
+  # from well-connected people.
+  top_central <- do.call(rbind, lapply(names(ml), function(layer) {
+    metrics <- c(if (is_directed(ml[[layer]])) "out_degree",
+                 "degree", "betweenness", "pagerank", "eigenvector")
+    do.call(rbind, lapply(metrics, function(metric) {
+      col <- paste0(layer, "_", metric)
+      top <- head(m[order(-m[[col]]), ], 10)
+      data.frame(layer, metric, rank = seq_len(nrow(top)), name = top$name, value = top[[col]])
+    }))
+  }))
+  write.csv(top_central, out("top_central"), row.names = FALSE)
+  for (layer in names(ml)) {
+    cat("\nRQ1 - top 10 in the", layer, "layer by each centrality:\n")
+    t <- top_central[top_central$layer == layer, ]
+    print(as.data.frame(split(t$name, factor(t$metric, unique(t$metric)))))
+  }
 
   # Degree distribution of the review layer (log-log)
   deg  <- m$review_degree[m$review_degree > 0]
   freq <- table(deg)
-  png(paste0("figures/", name, "_degree_distribution.png"), width = 1200, height = 900, res = 150)
+  png(fig("degree_distribution"), width = 1200, height = 900, res = 150)
   plot(as.numeric(names(freq)), as.numeric(freq), log = "xy", pch = 19,
        xlab = "Degree (people connected to)", ylab = "Number of contributors",
        main = paste(name, "- review layer degree distribution"))
@@ -53,7 +179,7 @@ for (repo in names(nets)) {
   # Network picture of the review layer (only people with degree 2+, or it's a hairball)
   g <- ml$review
   g <- induced_subgraph(g, which(degree(g) >= 2))
-  png(paste0("figures/", name, "_review_network.png"), width = 1600, height = 1600, res = 200)
+  png(fig("review_network"), width = 1600, height = 1600, res = 200)
   plot(g,
        layout          = layout_with_fr(g),
        vertex.size     = 2 + sqrt(degree(g)),
@@ -65,37 +191,57 @@ for (repo in names(nets)) {
        main            = paste(name, "- review network (red = unusual)"))
   dev.off()
 
-  # Only people with 2+ finished PRs can be "unusual", so compare like with like
   eligible <- m[m$n_finished >= UNUSUAL_MIN_PRS, ]
   cat("\nContributors with", UNUSUAL_MIN_PRS, "+ finished PRs:", nrow(eligible),
       "(unusual:", sum(eligible$is_unusual), ")\n")
 
   # ---------------------------------------------------------------------------
-  # RQ2: Are unusual contributors connected differently?
+  # RQ2: Are unusual contributors connected differently / on the edge?
+  # Every per-layer metric; coreness is the "edge of the network" measure.
   # ---------------------------------------------------------------------------
-  cat("\nRQ2 - unusual vs regular (Wilcoxon rank-sum test):\n")
-  for (metric in c("review_in_degree", "discussion_in_degree", "review_pagerank", "coedit_degree")) {
-    test <- wilcox.test(eligible[[metric]] ~ eligible$is_unusual, exact = FALSE)
-    cat(sprintf("  %-22s median unusual = %.4g, regular = %.4g, p = %.3g\n", metric,
-                median(eligible[[metric]][eligible$is_unusual], na.rm = TRUE),
-                median(eligible[[metric]][!eligible$is_unusual], na.rm = TRUE),
-                test$p.value))
-  }
+  metrics <- grep("_(in_degree|out_degree|degree|betweenness|pagerank|eigenvector|coreness)$",
+                  names(m), value = TRUE)
+  rq2 <- do.call(rbind, lapply(metrics, compare_unusual, d = eligible))
+  rq2$ties       <- vapply(rq2$metric, tie_kind, character(1))
+  rq2$p_adj      <- p.adjust(rq2$p, "BH")
+  rq2$p_ctrl_adj <- p.adjust(rq2$p_ctrl, "BH")
+  rq2 <- rq2[, c("metric", "ties", "median_unusual", "median_regular", "mean_unusual",
+                 "mean_regular", "prob_regular_higher", "p", "p_adj",
+                 "p_ctrl", "p_ctrl_adj", "ctrl_direction", "ctrl_separation")]
+  cat("\nRQ2 - unusual vs regular (Wilcoxon; p_adj = BH; _ctrl = controlling for PR count):\n")
+  show(rq2)
+  write.csv(rq2, out("rq2_unusual_vs_regular"), row.names = FALSE)
 
-  png(paste0("figures/", name, "_rq2_boxplot.png"), width = 1200, height = 900, res = 150)
-  boxplot(review_in_degree ~ ifelse(is_unusual, "Unusual", "Regular"), data = eligible,
-          xlab = "", ylab = "Review in-degree (people who reviewed their PRs)",
-          main = paste(name, "- unusual vs regular contributors"))
+  panels <- c(review_in_degree = "People who reviewed their PRs",
+              review_coreness  = "Review-layer coreness (low = edge)",
+              coedit_degree    = "People they co-edited files with")
+  png(fig("rq2_boxplot"), width = 1800, height = 750, res = 150)
+  par(mfrow = c(1, 3))
+  for (v in names(panels)) {
+    boxplot(eligible[[v]] ~ ifelse(eligible$is_unusual, "Unusual", "Regular"),
+            xlab = "", ylab = panels[[v]], main = paste(name, "-", v))
+  }
   dev.off()
 
   # ---------------------------------------------------------------------------
   # RQ3: Does feedback from more people go with a higher merge rate?
+  # People with more PRs collect more reviewers, so also controlled for PR count.
   # ---------------------------------------------------------------------------
-  rq3 <- cor.test(eligible$n_distinct_feedback_givers, eligible$merge_rate,
-                  method = "spearman", exact = FALSE)
-  cat(sprintf("\nRQ3 - Spearman rho = %.3f, p = %.3g\n", rq3$estimate, rq3$p.value))
+  feedback <- c(n_distinct_feedback_givers = "reviewers or commenters",
+                review_in_degree           = "reviewers",
+                discussion_in_degree       = "commenters")
+  rq3 <- do.call(rbind, lapply(names(feedback), function(v) {
+    s  <- cor.test(eligible[[v]], eligible$merge_rate, method = "spearman", exact = FALSE)
+    pc <- partial_spearman(eligible[[v]], eligible$merge_rate, eligible$n_prs)
+    data.frame(measure = v, feedback_from = feedback[[v]], n = nrow(eligible),
+               rho = unname(s$estimate), p = s$p.value,
+               rho_ctrl = pc[["rho"]], p_ctrl = pc[["p"]])
+  }))
+  cat("\nRQ3 - Spearman correlation with merge rate (_ctrl = partial, controlling for PR count):\n")
+  show(rq3)
+  write.csv(rq3, out("rq3_feedback_merge"), row.names = FALSE)
 
-  png(paste0("figures/", name, "_rq3_scatter.png"), width = 1200, height = 900, res = 150)
+  png(fig("rq3_scatter"), width = 1200, height = 900, res = 150)
   plot(eligible$n_distinct_feedback_givers, eligible$merge_rate, pch = 19,
        col = ifelse(eligible$is_unusual, "red", "grey40"),
        xlab = "Different people who reviewed or commented on their PRs",
@@ -104,23 +250,54 @@ for (repo in names(nets)) {
 
   # ---------------------------------------------------------------------------
   # RQ4: Do unusual contributors appear in fewer layers?
+  # Two counts: n_layers (any tie, being reviewed counts) and n_active_layers
+  # (they reviewed, commented on someone else's PR, or co-edited themselves).
   # ---------------------------------------------------------------------------
-  layers <- table(Unusual = eligible$is_unusual, Layers = eligible$n_layers)
-  cat("\nRQ4 - number of layers each contributor appears in:\n")
-  print(layers)
-  print(round(prop.table(layers, 1), 2))   # as shares of each group
-  rq4 <- chisq.test(layers, simulate.p.value = TRUE)
-  cat(sprintf("Chi-squared p = %.3g\n", rq4$p.value))
+  presence <- do.call(rbind, lapply(names(ml), function(layer) {
+    any_tie <- presence_row(eligible, layer, "any tie", eligible[[paste0(layer, "_degree")]] > 0)
+    if (!is_directed(ml[[layer]])) return(any_tie)   # co-editing: any tie is active
+    rbind(any_tie, presence_row(eligible, layer, "active (gave feedback)",
+                                eligible[[paste0(layer, "_out_degree")]] > 0))
+  }))
+  cat("\nRQ4 - share of each group present in each layer (Fisher's exact test):\n")
+  show(presence)
+  write.csv(presence, out("rq4_layer_presence"), row.names = FALSE)
+
+  layer_counts <- c("n_layers", "n_active_layers")
+  counts <- do.call(rbind, lapply(layer_counts, function(v) {
+    shares <- prop.table(table(factor(eligible[[v]], 0:3), eligible$is_unusual), 2)
+    data.frame(count = v, layers = 0:3,
+               share_unusual = as.numeric(shares[, "TRUE"]),
+               share_regular = as.numeric(shares[, "FALSE"]))
+  }))
+  cat("\nRQ4 - number of layers each contributor appears in (share of each group):\n")
+  show(counts)
+  write.csv(counts, out("rq4_layer_counts"), row.names = FALSE)
+
+  rq4 <- do.call(rbind, lapply(layer_counts, compare_unusual, d = eligible))
+  rq4$chisq_p <- vapply(layer_counts, function(v) {
+    chisq.test(table(eligible[[v]], eligible$is_unusual), simulate.p.value = TRUE)$p.value
+  }, numeric(1))
+  cat("\nRQ4 - tests on the layer counts:\n")
+  show(rq4)
+  write.csv(rq4, out("rq4_tests"), row.names = FALSE)
 
   cat("\nRQ4 - cross-layer degree correlation (Spearman):\n")
   corr <- layer_degree_correlation(ml)
   print(round(corr, 2))
-  write.csv(corr, paste0("results/", name, "_layer_correlation.csv"))
+  write.csv(corr, out("layer_correlation"))
 
-  png(paste0("figures/", name, "_rq4_layers.png"), width = 1200, height = 900, res = 150)
-  barplot(prop.table(layers, 1), beside = TRUE, col = c("grey70", "red"),
-          legend.text = c("Regular", "Unusual"), xlab = "Number of layers present in",
-          ylab = "Share of contributors", main = paste(name, "- layers per contributor"))
+  labels <- c(n_layers = "Layers with any tie", n_active_layers = "Layers they took part in")
+  png(fig("rq4_layers"), width = 1800, height = 800, res = 150)
+  par(mfrow = c(1, 2))
+  for (v in layer_counts) {
+    c4 <- counts[counts$count == v, ]
+    barplot(rbind(Regular = c4$share_regular, Unusual = c4$share_unusual), beside = TRUE,
+            names.arg = c4$layers, col = c("grey70", "red"), ylim = c(0, 1),
+            legend.text = TRUE, args.legend = list(x = "topleft", bty = "n"),
+            xlab = labels[[v]], ylab = "Share of contributors",
+            main = paste(name, "-", tolower(labels[[v]])))
+  }
   dev.off()
 }
 

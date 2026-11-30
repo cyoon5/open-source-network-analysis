@@ -150,18 +150,36 @@ build_all_multilayers <- function(contributors, reviews, comments, edits, ...) {
 #' layer is not padded with people who only appear in other layers.
 #'
 #' @param ml A multilayer network from [build_multilayer()].
-#' @return data.table, one row per layer: `nodes`, `edges`, `avg_degree`
-#'   (mean number of distinct people connected to), `density`, `components`
-#'   (weak, for directed layers) and `giant_share` (share of nodes in the
-#'   largest component).
+#' @return data.table, one row per layer:
+#'   `nodes`, `edges`, `avg_degree` (mean number of distinct people connected
+#'     to), `density`, `components` (weak, for directed layers) and
+#'     `giant_share` (share of nodes in the largest component).
+#'   `reciprocity` (directed layers only): share of ties that go both ways,
+#'     e.g. A reviewed B and B reviewed A.
+#'   `clustering`: global transitivity, the chance two of your contacts are
+#'     also connected to each other.
+#'   `degree_assortativity`: > 0 if well-connected people mostly connect to
+#'     each other, < 0 if hubs mostly connect to low-degree people
+#'     (maintainers reviewing newcomers).
+#'   `degree_centralization`: 0 if everyone has the same degree, 1 for a star
+#'     (one person connected to everyone, nobody else connected).
+#'   `mean_distance`: average shortest path (steps) inside the largest
+#'     component, ignoring direction and weights.
 layer_summary <- function(ml) {
   rbindlist(lapply(ml, function(g) {
     g <- induced_subgraph(g, which(degree(g) > 0))
+    u <- collapse_layer(g)
     comp <- components(g, mode = "weak")
+    giant <- induced_subgraph(u, which(comp$membership == which.max(comp$csize)))
     data.table(repo = g$repo, layer = g$layer, directed = is_directed(g),
                nodes = vcount(g), edges = ecount(g),
-               avg_degree = mean(n_neighbours(g)), density = edge_density(g),
-               components = comp$no, giant_share = max(comp$csize, 0) / vcount(g))
+               avg_degree = mean(degree(u)), density = edge_density(g),
+               components = comp$no, giant_share = max(comp$csize, 0) / vcount(g),
+               reciprocity = if (is_directed(g)) reciprocity(g) else NA_real_,
+               clustering = transitivity(u, type = "global"),
+               degree_assortativity = assortativity_degree(u, directed = FALSE),
+               degree_centralization = centr_degree(u, normalized = TRUE)$centralization,
+               mean_distance = mean_distance(giant, weights = NA, directed = FALSE))
   }))
 }
 
@@ -175,7 +193,14 @@ layer_summary <- function(ml) {
 #'   `_pagerank`: weighted; in directed layers rank flows from reviewer or
 #'     commenter to PR author.
 #'   `_eigenvector`: weighted, ignoring direction.
-#' Plus `n_layers` (layers the contributor has at least one edge in).
+#'   `_coreness`: k-core number, ignoring direction and weights. High = in the
+#'     tightly connected core of the layer, 1 = on the edge, 0 = not in it.
+#' Plus, across layers:
+#'   `n_layers`: layers the contributor has at least one edge in, in either
+#'     direction (being reviewed counts).
+#'   `n_active_layers`: layers the contributor took part in themselves:
+#'     reviewed someone else's PR, commented on someone else's PR, or
+#'     co-edited a file (co-editing is undirected, so any edge counts).
 #'
 #' @param ml A multilayer network from [build_multilayer()].
 #' @return data.table, one row per contributor: the contributors.csv labels
@@ -196,9 +221,15 @@ node_metrics <- function(ml) {
     nodes[, (col("betweenness")) := betweenness(u, weights = NA, normalized = TRUE)]
     nodes[, (col("pagerank")) := if (has_edges) page_rank(g)$vector else NA_real_]
     nodes[, (col("eigenvector")) := if (has_edges) eigen_centrality(u)$vector else NA_real_]
+    nodes[, (col("coreness")) := coreness(u)]
   }
 
+  # A layer counts as "active" through outgoing ties in directed layers
+  active_cols <- vapply(names(ml), function(layer) {
+    paste0(layer, if (is_directed(ml[[layer]])) "_out_degree" else "_degree")
+  }, character(1))
   nodes[, n_layers := rowSums(nodes[, paste0(names(ml), "_degree"), with = FALSE] > 0)]
+  nodes[, n_active_layers := rowSums(nodes[, active_cols, with = FALSE] > 0)]
   nodes[]
 }
 
