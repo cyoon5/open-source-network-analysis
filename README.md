@@ -17,7 +17,7 @@ Repositories: `pandas-dev/pandas` and `pola-rs/polars`, PRs created 2025-07-01 t
 
 ## Setup
 
-1. Install packages: `install.packages(c("httr2", "jsonlite", "dplyr", "igraph"))`
+1. Install packages: `install.packages(c("httr2", "jsonlite", "dplyr", "data.table", "igraph"))`
 2. Put a GitHub token in `.Renviron` (never commit this file):
    `GITHUB_PAT=ghp_yourtokenhere`
 3. Restart R, then open `open-source-network-analysis.Rproj` so paths work.
@@ -65,7 +65,7 @@ can be unusual).
 
 | RQ | Question | Results | Figures |
 |---|---|---|---|
-| 1 | What do the networks look like, and who are the most important contributors? | `network_summary`, `top_reviewers`, `top_central`, `node_metrics` | `degree_distribution`, `review_network` |
+| 1 | What do the networks look like, and who are the most important contributors? | `network_summary`, `top_reviewers`, `top_central`, `node_metrics`, `communities`, `null_models`, `robustness` | `degree_distribution`, `review_network`, `communities` |
 | 2 | Are contributors whose PRs keep getting rejected connected differently? | `rq2_unusual_vs_regular` | `rq2_boxplot` |
 | 3 | Do contributors who get feedback from more people get more PRs merged? | `rq3_feedback_merge` | `rq3_scatter` |
 | 4 | Do unusual contributors show up in fewer layers? | `rq4_layer_presence`, `rq4_layer_counts`, `rq4_tests`, `layer_correlation` | `rq4_layers` |

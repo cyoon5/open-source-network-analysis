@@ -170,25 +170,31 @@ for (repo in names(nets)) {
   # Degree distribution of the review layer (log-log)
   deg  <- m$review_degree[m$review_degree > 0]
   freq <- table(deg)
-  png(fig("degree_distribution"), width = 1200, height = 900, res = 150)
+  png(fig("degree_distribution"), width = 1200, height = 900, res = 210)
   plot(as.numeric(names(freq)), as.numeric(freq), log = "xy", pch = 19,
        xlab = "Degree (people connected to)", ylab = "Number of contributors",
-       main = paste(name, "- review layer degree distribution"))
+       main = paste(name, "- review layer"))
   dev.off()
 
-  # Network picture of the review layer (only people with degree 2+, or it's a hairball)
-  g <- ml$review
-  g <- induced_subgraph(g, which(degree(g) >= 2))
-  png(fig("review_network"), width = 1600, height = 1600, res = 200)
-  plot(g,
-       layout          = layout_with_fr(g),
-       vertex.size     = 2 + sqrt(degree(g)),
-       vertex.color    = ifelse(V(g)$is_unusual, "red", "grey70"),
-       vertex.label    = ifelse(degree(g) >= 40, V(g)$name, NA),
-       vertex.label.cex = 0.6,
-       edge.arrow.size = 0.1,
-       edge.color      = "grey85",
-       main            = paste(name, "- review network (red = unusual)"))
+  # Network picture of the review layer: everyone with at least one review tie
+  # (filtering to degree 2+ would hide most unusual contributors)
+  g <- induced_subgraph(ml$review, which(degree(ml$review) > 0))
+  layout <- norm_coords(layout_with_fr(g, weights = NA))
+  hubs   <- order(-degree(g))[1:3]
+  png(fig("review_network"), width = 2000, height = 1600, res = 200)
+  par(mar = c(0, 0, 0, 0))
+  plot(g, layout = layout, rescale = TRUE,
+       vertex.size       = 1.4 + sqrt(degree(g)) * 0.55,
+       vertex.color      = ifelse(V(g)$is_unusual, "#D1495B", "#B8C4CC"),
+       vertex.frame.color = NA,
+       vertex.label      = ifelse(seq_len(vcount(g)) %in% hubs, match(seq_len(vcount(g)), hubs), NA),
+       vertex.label.color = "black", vertex.label.cex = 0.9, vertex.label.font = 2,
+       edge.arrow.mode   = 0,
+       edge.color        = adjustcolor("grey55", 0.25))
+  legend("topleft", bty = "n", pch = 19, cex = 1.3, col = c("#D1495B", "#B8C4CC"),
+         legend = c("Unusual", "Everyone else"))
+  legend("bottomleft", bty = "n", cex = 1.3, title = "Largest hubs",
+         legend = paste(1:3, V(g)$name[hubs]))
   dev.off()
 
   eligible <- m[m$n_finished >= UNUSUAL_MIN_PRS, ]
@@ -241,10 +247,10 @@ for (repo in names(nets)) {
   show(rq3)
   write.csv(rq3, out("rq3_feedback_merge"), row.names = FALSE)
 
-  png(fig("rq3_scatter"), width = 1200, height = 900, res = 150)
+  png(fig("rq3_scatter"), width = 1500, height = 1000, res = 260)
   plot(eligible$n_distinct_feedback_givers, eligible$merge_rate, pch = 19,
-       col = ifelse(eligible$is_unusual, "red", "grey40"),
-       xlab = "Different people who reviewed or commented on their PRs",
+       col = adjustcolor(ifelse(eligible$is_unusual, "#D1495B", "#33536B"), 0.55),
+       xlab = "People who reviewed or commented",
        ylab = "Merge rate", main = paste(name, "- feedback vs merge rate"))
   dev.off()
 
@@ -298,6 +304,99 @@ for (repo in names(nets)) {
             xlab = labels[[v]], ylab = "Share of contributors",
             main = paste(name, "-", tolower(labels[[v]])))
   }
+  dev.off()
+
+  # ---------------------------------------------------------------------------
+  # RQ1 (extra): communities, null models, hub removal
+  # ---------------------------------------------------------------------------
+  active <- lapply(ml, function(g) {
+    u <- collapse_layer(g)
+    induced_subgraph(u, which(degree(u) > 0))
+  })
+
+  # Louvain communities (weighted)
+  comms <- lapply(active, cluster_louvain)
+  community_summary <- do.call(rbind, lapply(names(active), function(layer) {
+    u <- active[[layer]]; cl <- comms[[layer]]
+    big <- head(order(-as.numeric(sizes(cl))), 4)
+    q   <- modularity(u, membership(cl), weights = E(u)$weight)
+    # does the unusual share differ between communities with 10+ eligible people?
+    mm   <- as.numeric(membership(cl)[eligible$name])
+    keep <- mm %in% as.numeric(names(which(table(mm) >= 10)))
+    share_p <- chisq.test(table(mm[keep], eligible$is_unusual[keep]),
+                          simulate.p.value = TRUE, B = 10000)$p.value
+    do.call(rbind, lapply(big, function(i) {
+      who <- V(u)$name[membership(cl) == i]
+      d   <- eligible[eligible$name %in% who, ]
+      data.frame(layer, communities = length(cl), modularity = q, share_p,
+                 size = length(who), hub = who[which.max(degree(u)[who])],
+                 eligible = nrow(d), share_unusual = mean(d$is_unusual))
+    }))
+  }))
+  cat("
+RQ1 - largest Louvain communities:
+")
+  show(community_summary)
+  write.csv(community_summary, out("communities"), row.names = FALSE)
+
+  # Observed values against three random models with the same size
+  stats <- function(g) {
+    # compare like with like: random graphs have no weights, so ignore them here
+    if ("weight" %in% edge_attr_names(g)) g <- delete_edge_attr(g, "weight")
+    comp  <- components(g)
+    giant <- induced_subgraph(g, which(comp$membership == which.max(comp$csize)))
+    c(clustering = transitivity(g, "global"),
+      mean_distance = mean_distance(giant, weights = NA),
+      assortativity = assortativity_degree(g, directed = FALSE),
+      max_degree = max(degree(g)),
+      modularity = modularity(g, membership(cluster_louvain(g))))
+  }
+  null_models <- do.call(rbind, lapply(names(active), function(layer) {
+    u <- active[[layer]]; n <- vcount(u); e <- ecount(u)
+    models <- list(
+      "Erdos-Renyi"       = function() sample_gnm(n, e),
+      "Barabasi-Albert"   = function() sample_pa(n, m = max(1, round(e / n)), directed = FALSE),
+      "Degree-preserving" = function() rewire(u, keeping_degseq(niter = 10 * e)))
+    random <- lapply(models, function(make) rowMeans(replicate(50, stats(make()))))
+    all    <- rbind(Observed = stats(u), do.call(rbind, random))
+    data.frame(layer, model = rownames(all), nodes = n, all, row.names = NULL)
+  }))
+  null_models$power_law_alpha <- ifelse(null_models$model == "Observed",
+    vapply(null_models$layer, function(l) fit_power_law(degree(active[[l]]))$alpha, numeric(1)), NA)
+  cat("
+RQ1 - observed vs random networks (mean of 50):
+")
+  show(null_models)
+  write.csv(null_models, out("null_models"), row.names = FALSE)
+
+  # Remove the top hubs, or the same number of random people, from the review layer
+  u <- active$review; n <- vcount(u)
+  hub_order  <- order(-degree(u))
+  giant_left <- function(drop) {
+    g <- if (length(drop)) delete_vertices(u, drop) else u
+    max(components(g)$csize) / n
+  }
+  robustness <- do.call(rbind, lapply(0:10, function(k) {
+    data.frame(removed = k,
+               hubs_first = giant_left(head(hub_order, k)),
+               random = mean(replicate(200, giant_left(sample(n, k)))))
+  }))
+  cat("
+RQ1 - share of review layer left in the giant component:
+")
+  show(robustness)
+  write.csv(robustness, out("robustness"), row.names = FALSE)
+
+  png(fig("communities"), width = 1600, height = 1600, res = 200)
+  par(mar = c(0, 0, 0, 0))
+  u <- active$review; cl <- comms$review
+  top <- head(order(-as.numeric(sizes(cl))), 5)
+  palette5 <- c("#2E86AB", "#F18F01", "#6A994E", "#8E5572", "#D1495B")
+  colour <- palette5[match(membership(cl), top)]
+  colour[is.na(colour)] <- "grey80"
+  plot(u, layout = layout, vertex.color = colour, vertex.frame.color = NA,
+       vertex.size = 1.4 + sqrt(degree(u)) * 0.55, vertex.label = NA,
+       edge.color = adjustcolor("grey55", 0.25))
   dev.off()
 }
 

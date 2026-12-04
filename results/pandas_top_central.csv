@@ -46,7 +46,7 @@
 "review","eigenvector",5,"tuhinsharma121",0.207943422902426
 "review","eigenvector",6,"Alvaro-Kothe",0.140901507494354
 "review","eigenvector",7,"Aniketsy",0.0936253448688181
-"review","eigenvector",8,"eicchen",0.0768850820448884
+"review","eigenvector",8,"eicchen",0.0768850820448883
 "review","eigenvector",9,"WillAyd",0.0673828678839717
 "review","eigenvector",10,"kjmin622",0.0648297888804781
 "discussion","out_degree",1,"jbrockmendel",420
@@ -82,7 +82,7 @@
 "discussion","pagerank",1,"jbrockmendel",0.0210005729661996
 "discussion","pagerank",2,"jorisvandenbossche",0.0138921522406751
 "discussion","pagerank",3,"rhshadrach",0.00891758857999419
-"discussion","pagerank",4,"kjmin622",0.00565659317642103
+"discussion","pagerank",4,"kjmin622",0.00565659317642104
 "discussion","pagerank",5,"Alvaro-Kothe",0.0049493699907143
 "discussion","pagerank",6,"mroeschke",0.00464089580727255
 "discussion","pagerank",7,"khemkaran10",0.00417457755706499
@@ -91,7 +91,7 @@
 "discussion","pagerank",10,"Dr-Irv",0.00350633185036919
 "discussion","eigenvector",1,"jbrockmendel",1
 "discussion","eigenvector",2,"mroeschke",0.873400586921891
-"discussion","eigenvector",3,"jorisvandenbossche",0.547176514977509
+"discussion","eigenvector",3,"jorisvandenbossche",0.54717651497751
 "discussion","eigenvector",4,"rhshadrach",0.400051803983128
 "discussion","eigenvector",5,"tuhinsharma121",0.176976611269553
 "discussion","eigenvector",6,"Alvaro-Kothe",0.170586322730519
@@ -131,7 +131,7 @@
 "coedit","pagerank",10,"Aniketsy",0.00812751258624658
 "coedit","eigenvector",1,"jbrockmendel",1
 "coedit","eigenvector",2,"jorisvandenbossche",0.759505776662892
-"coedit","eigenvector",3,"mroeschke",0.67494463033561
+"coedit","eigenvector",3,"mroeschke",0.674944630335611
 "coedit","eigenvector",4,"rhshadrach",0.651008967952987
 "coedit","eigenvector",5,"Alvaro-Kothe",0.433054513427577
 "coedit","eigenvector",6,"tuhinsharma121",0.316691404468835

@@ -114,10 +114,13 @@ pr_stats <- cleaned_prs |>
     .groups = "drop"
   )
 
+# Bots are left out: they are removed from the networks, so CI bots (codecov,
+# github-actions) must not count as people giving feedback either.
 feedback <- bind_rows(
-  cleaned_reviews  |> select(repo, giver = reviewer,  receiver = pr_author),
-  cleaned_comments |> select(repo, giver = commenter, receiver = pr_author)
-)
+  cleaned_reviews  |> select(repo, giver = reviewer,  receiver = pr_author, giver_group = reviewer_group),
+  cleaned_comments |> select(repo, giver = commenter, receiver = pr_author, giver_group = commenter_group)
+) |>
+  filter(giver_group != "bot")
 
 all_logins <- bind_rows(
   cleaned_prs      |> select(repo, login = author),
