@@ -173,7 +173,7 @@ for (repo in names(nets)) {
   png(fig("degree_distribution"), width = 1200, height = 900, res = 210)
   plot(as.numeric(names(freq)), as.numeric(freq), log = "xy", pch = 19,
        xlab = "Degree (people connected to)", ylab = "Number of contributors",
-       main = paste(name, "- review layer"))
+       main = paste(name, "- review network"))
   dev.off()
 
   # Network picture of the review layer: everyone with at least one review tie
@@ -400,4 +400,62 @@ RQ1 - share of review layer left in the giant component:
   dev.off()
 }
 
+# --- Configuration model (as in the course) ----------------------------------
+# Random networks with the observed degree sequence, made by pairing stubs at
+# random, so a few repeated edges and self-loops are expected. Kept after the
+# main loop with its own seed so it does not change any other result.
+set.seed(421)
+for (repo in names(nets)) {
+  name <- sub(".*/", "", repo)
+  config <- do.call(rbind, lapply(names(nets[[repo]]), function(layer) {
+    u <- collapse_layer(nets[[repo]][[layer]])
+    u <- induced_subgraph(u, which(degree(u) > 0))
+    if ("weight" %in% edge_attr_names(u)) u <- delete_edge_attr(u, "weight")
+    one <- function() {
+      g     <- sample_degseq(degree(u), method = "configuration")
+      comp  <- components(g)
+      giant <- induced_subgraph(g, which(comp$membership == which.max(comp$csize)))
+      c(clustering    = transitivity(simplify(g), "global"),
+        mean_distance = mean_distance(giant, weights = NA),
+        max_degree    = max(degree(g)),
+        modularity    = modularity(g, membership(cluster_louvain(g))))
+    }
+    data.frame(layer, model = "Configuration", t(rowMeans(replicate(50, one()))))
+  }))
+  cat("\n", name, "- configuration model (mean of 50):\n")
+  show(config)
+  write.csv(config, paste0("results/", name, "_configuration_model.csv"), row.names = FALSE)
+}
+
 cat("\nDone. Tables are in results/, figures in figures/.\n")
+
+# --- Checks reported in the final report --------------------------------------
+# (1) Do the review-layer gap and the layer gap depend on the 30% threshold?
+# (2) How often was a PR closed without merging never reviewed by a person?
+contributors <- load_csv("contributors.csv")
+prs <- load_csv("cleaned_prs.csv")
+for (repo in names(nets)) {
+  name <- sub(".*/", "", repo)
+  m <- read.csv(paste0("results/", name, "_node_metrics.csv"))
+  e <- m[m$n_finished >= UNUSUAL_MIN_PRS, ]
+  sens <- do.call(rbind, lapply(c(0.2, 0.3, 0.4, 0.5), function(t) {
+    u <- e$merge_rate < t
+    data.frame(threshold = t, n_unusual = sum(u), n_regular = sum(!u),
+               reviewers_unusual = mean(e$review_in_degree[u]),
+               reviewers_regular = mean(e$review_in_degree[!u]),
+               any_review_tie_unusual = mean(e$review_degree[u] > 0),
+               any_review_tie_regular = mean(e$review_degree[!u] > 0),
+               p_wilcox = wilcox.test(e$review_in_degree[u], e$review_in_degree[!u],
+                                      exact = FALSE)$p.value)
+  }))
+  cat("\n", name, "- sensitivity to the merge-rate threshold:\n"); show(sens)
+  write.csv(sens, paste0("results/", name, "_threshold_sensitivity.csv"), row.names = FALSE)
+
+  humans <- reviews$repo == repo & reviews$reviewer_group != "bot"
+  done <- prs[prs$repo == repo & prs$is_finished & prs$author_group != "bot", ]
+  done$reviewed <- done$pr_number %in% reviews$pr_number[humans]
+  rev <- aggregate(reviewed ~ is_merged, data = done, FUN = function(x) c(n = length(x), none = mean(!x)))
+  out <- data.frame(is_merged = rev$is_merged, n_prs = rev$reviewed[, "n"], share_no_review = rev$reviewed[, "none"])
+  cat("\n", name, "- finished PRs with no review:\n"); show(out)
+  write.csv(out, paste0("results/", name, "_unreviewed_prs.csv"), row.names = FALSE)
+}
